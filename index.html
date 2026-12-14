@@ -24,6 +24,7 @@
 
         <nav class="topbar-nav" aria-label="Deliverables sections">
           <button type="button" class="nav-tab active" data-section="poster">Poster Studio</button>
+          <button type="button" class="nav-tab" data-section="slides">Slides &amp; PPTX</button>
           <button type="button" class="nav-tab" data-section="dfd">DFD (L0 · L1 · L2)</button>
           <button type="button" class="nav-tab" data-section="sdlc">SDLC &amp; Workflow</button>
           <button type="button" class="nav-tab" data-section="crc">CRC Cards</button>
@@ -77,10 +78,12 @@
 
     <div id="toast" class="toast hidden no-print" role="status" aria-live="polite"></div>
 
+    <script defer src="./js/vendor/pptxgen.bundle.js"></script>
     <script defer src="./js/data.js"></script>
     <script defer src="./js/svg-engine.js"></script>
     <script defer src="./js/poster-engine.js"></script>
     <script defer src="./js/diagrams-uml.js"></script>
+    <script defer src="./js/slides-engine.js"></script>
     <script defer src="./js/app.js"></script>
   </body>
 </html>

@@ -3,12 +3,22 @@
   const SVG = window.SVG_ENGINE;
   const POSTER = window.POSTER_ENGINE;
   const UML = window.UML_ENGINE;
+  const SLIDES = window.SLIDES_ENGINE;
 
   const state = {
     section: 'poster',
     theme: 'clinical',
     scale: 3,
     includeGrid: true,
+
+    // Slides Studio State
+    slides: SLIDES.loadDeck(),
+    slideIdx: 0,
+    slidePresenting: false,
+    slideShowNotes: false,
+    slideAutoPlay: false,
+    slideAutoTimer: null,
+    slideAnimNonce: 0,
 
     // Canva + Docs Poster Editor State
     poster: POSTER.loadState(),
@@ -1143,6 +1153,449 @@
     );
   }
 
+  // ---- SECTION: SLIDES STUDIO & ANIMATED PRESENTER (.PPTX) ----
+  function renderSlideCanvas(sl, idx, total, isEditable, animKey) {
+    const th = SLIDES.SLIDE_THEMES[sl.theme] || SLIDES.SLIDE_THEMES.teal;
+    const svgVis = !sl.imageDataUrl && sl.diagramId ? SLIDES.getDiagramSvg(sl.diagramId, 'clinical') : '';
+    const hasVisual = Boolean(sl.imageDataUrl || svgVis);
+    const edAttr = isEditable ? 'contenteditable="true"' : '';
+    const edCls = isEditable ? 'p-editable' : '';
+    const animCls = `anim-${sl.transition || 'slide'}`;
+
+    const visualHtml = hasVisual
+      ? `<div class="slide-visual-box">
+          ${sl.imageDataUrl ? `<img src="${escHtml(sl.imageDataUrl)}" alt="Slide graphic" />` : svgVis}
+          ${sl.imageCaption || isEditable ? `<div class="slide-caption ${edCls}" ${edAttr} data-sl-field="imageCaption" style="color:${th.muted};">${escHtml(sl.imageCaption || (isEditable ? 'Click to add caption...' : ''))}</div>` : ''}
+        </div>`
+      : '';
+
+    const bulletsHtml = `
+      <ul class="slide-bullets" style="color:${th.text};">
+        ${(sl.bullets || [])
+          .map(
+            (b, bi) => `<li class="${edCls}" ${edAttr} data-sl-bullet="${bi}">${escHtml(b)}</li>`
+          )
+          .join('')}
+      </ul>
+    `;
+
+    return `
+      <div class="slide-canvas ${animCls} ${!isEditable ? 'is-presenting' : ''}" data-anim-key="${animKey}" style="background:${th.bg};color:${th.text};">
+        <div class="slide-accent-bar" style="background:${th.accent};"></div>
+        <div class="slide-kicker ${edCls}" ${edAttr} data-sl-field="kicker" style="color:${th.accent};">${escHtml(sl.kicker || '')}</div>
+        <h2 class="slide-title ${edCls}" ${edAttr} data-sl-field="title" style="color:${th.text};">${escHtml(sl.title || '')}</h2>
+        ${sl.subtitle || isEditable ? `<p class="slide-subtitle ${edCls}" ${edAttr} data-sl-field="subtitle" style="color:${th.muted};">${escHtml(sl.subtitle || '')}</p>` : ''}
+
+        ${
+          sl.layout === 'hero'
+            ? `<div class="slide-hero-box" style="background:${th.soft};border-color:${th.accent};">${bulletsHtml}</div>`
+            : `<div class="slide-body-grid ${hasVisual ? 'has-visual' : ''}">
+                <div>${bulletsHtml}</div>
+                ${visualHtml}
+              </div>`
+        }
+
+        <div class="slide-footer" style="color:${th.muted};">
+          <span>MediSync · Group 6 · CSE-308</span>
+          <span style="font-family:var(--font-mono);font-weight:700;color:${th.accent};">${idx + 1} / ${total}</span>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderSlides() {
+    if (state.slideIdx >= state.slides.length) state.slideIdx = Math.max(0, state.slides.length - 1);
+    const sl = state.slides[state.slideIdx];
+    const total = state.slides.length;
+
+    const presenterHtml = state.slidePresenting
+      ? `<div class="presenter-overlay" id="presenter-overlay">
+          ${renderSlideCanvas(sl, state.slideIdx, total, false, state.slideAnimNonce)}
+          ${
+            state.slideShowNotes && sl.notes
+              ? `<div class="presenter-notes-box"><strong>Speaker Notes:</strong> ${escHtml(sl.notes)}</div>`
+              : ''
+          }
+          <div class="presenter-hud">
+            <button type="button" class="btn-outline" id="pres-prev">← Prev</button>
+            <span style="font-family:var(--font-mono);font-size:12px;font-weight:700;padding:0 6px;">${state.slideIdx + 1} / ${total}</span>
+            <button type="button" class="btn-primary" id="pres-next">Next →</button>
+            <button type="button" class="btn-outline ${state.slideAutoPlay ? 'active' : ''}" id="pres-auto">${state.slideAutoPlay ? 'Auto: ON' : 'Auto: OFF'}</button>
+            <button type="button" class="btn-outline ${state.slideShowNotes ? 'active' : ''}" id="pres-notes">Notes</button>
+            <button type="button" class="btn-outline" id="pres-fs">Fullscreen</button>
+            <button type="button" class="btn-amber" id="pres-exit">Exit (Esc)</button>
+          </div>
+        </div>`
+      : '';
+
+    $main.innerHTML = `
+      <div class="section-header no-print">
+        <div>
+          <h1 class="section-title">Presentation Slides Studio &amp; Animated Presenter (.pptx)</h1>
+          <p class="section-desc">Edit any slide inline, upload pictures or insert MediSync diagrams, present with smooth animations, and export as a real PowerPoint <code>.pptx</code> file.</p>
+        </div>
+        <div class="toolbar-group">
+          <button type="button" class="btn-outline" id="btn-sl-add">+ New Slide</button>
+          <button type="button" class="btn-outline" id="btn-sl-reset">Reset Deck</button>
+          <button type="button" class="btn-amber" id="btn-sl-present">▶ Present (Animated)</button>
+          <button type="button" class="btn-primary" id="btn-sl-pptx">Download .pptx</button>
+        </div>
+      </div>
+
+      <div class="slides-workspace">
+        <!-- Left Slide Thumbnails -->
+        <aside class="slide-thumbs no-print">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+            <span class="insp-label" style="margin:0;">Slides (${total})</span>
+            <div style="display:flex;gap:4px;">
+              <button type="button" class="btn-outline" style="padding:3px 7px;" id="btn-sl-up" title="Move Up">↑</button>
+              <button type="button" class="btn-outline" style="padding:3px 7px;" id="btn-sl-dn" title="Move Down">↓</button>
+              <button type="button" class="btn-outline" style="padding:3px 7px;" id="btn-sl-dup" title="Duplicate">⧉</button>
+              <button type="button" class="btn-outline" style="padding:3px 7px;color:#b91c1c;" id="btn-sl-del" title="Delete">✕</button>
+            </div>
+          </div>
+          ${state.slides
+            .map(
+              (s, i) => `
+            <button type="button" class="slide-thumb-item ${i === state.slideIdx ? 'active' : ''}" data-sl-idx="${i}">
+              <div style="display:flex;justify-content:space-between;font-size:10px;font-family:var(--font-mono);color:var(--accent);font-weight:700;">
+                <span>SLIDE ${i + 1}</span>
+                <span>${escHtml(s.transition || 'slide')}</span>
+              </div>
+              <div style="font-size:12px;font-weight:700;color:var(--text);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escHtml(s.title || 'Untitled')}</div>
+              <div style="font-size:10.5px;color:var(--text-light);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escHtml(s.diagramId ? 'Diagram: ' + s.diagramId : s.imageDataUrl ? 'Custom Picture' : s.layout)}</div>
+            </button>`
+            )
+            .join('')}
+        </aside>
+
+        <!-- Center WYSIWYG Editable Slide -->
+        <div class="slide-stage-wrap">
+          ${renderSlideCanvas(sl, state.slideIdx, total, true, state.slideAnimNonce)}
+        </div>
+
+        <!-- Right Slide Inspector -->
+        <aside class="inspector-panel no-print">
+          <div>
+            <div class="insp-kicker">Slide ${state.slideIdx + 1} Properties</div>
+            <h2 class="insp-title">Design, Media &amp; Animation</h2>
+          </div>
+
+          <div class="editor-field">
+            <label for="sl-layout">Slide Layout</label>
+            <select id="sl-layout" class="select-compact">
+              <option value="hero" ${sl.layout === 'hero' ? 'selected' : ''}>Title Hero</option>
+              <option value="split" ${sl.layout === 'split' ? 'selected' : ''}>Clean Content</option>
+              <option value="bullets" ${sl.layout === 'bullets' ? 'selected' : ''}>Bullet List</option>
+              <option value="visual" ${sl.layout === 'visual' ? 'selected' : ''}>Visual / Diagram + Bullets</option>
+            </select>
+          </div>
+
+          <div class="editor-field">
+            <label for="sl-theme">Slide Theme</label>
+            <select id="sl-theme" class="select-compact">
+              ${Object.entries(SLIDES.SLIDE_THEMES)
+                .map(([k, v]) => `<option value="${k}" ${sl.theme === k ? 'selected' : ''}>${escHtml(v.name)}</option>`)
+                .join('')}
+            </select>
+          </div>
+
+          <div class="editor-field">
+            <label for="sl-anim">Entrance Animation</label>
+            <div style="display:flex;gap:6px;">
+              <select id="sl-anim" class="select-compact" style="flex:1;">
+                <option value="slide" ${sl.transition === 'slide' ? 'selected' : ''}>Slide In</option>
+                <option value="fade" ${sl.transition === 'fade' ? 'selected' : ''}>Smooth Fade</option>
+                <option value="zoom" ${sl.transition === 'zoom' ? 'selected' : ''}>Zoom Reveal</option>
+                <option value="flip" ${sl.transition === 'flip' ? 'selected' : ''}>3D Flip</option>
+                <option value="rise" ${sl.transition === 'rise' ? 'selected' : ''}>Rise Up</option>
+              </select>
+              <button type="button" class="btn-outline" id="btn-sl-replay">Replay</button>
+            </div>
+          </div>
+
+          <div class="insp-block">
+            <div class="insp-label">Insert Picture or MediSync Diagram</div>
+            <div class="editor-field">
+              <label for="sl-diagram-sel">MediSync Built-in Diagram</label>
+              <select id="sl-diagram-sel" class="select-compact">
+                ${SLIDES.DIAGRAM_OPTIONS.map((d) => `<option value="${d.id}" ${sl.diagramId === d.id ? 'selected' : ''}>${escHtml(d.label)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="editor-field">
+              <label for="sl-img-upload">Or Upload Custom Picture (PNG/JPG)</label>
+              <input type="file" id="sl-img-upload" accept="image/*" style="font-size:11.5px;width:100%;" />
+            </div>
+            ${
+              sl.imageDataUrl || sl.diagramId
+                ? `<button type="button" class="btn-outline" id="btn-sl-clear-media">Remove Picture / Diagram</button>`
+                : ''
+            }
+          </div>
+
+          <div class="insp-block">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+              <span class="insp-label" style="margin:0;">Bullet Points (${(sl.bullets || []).length})</span>
+              <button type="button" class="btn-outline" style="padding:3px 8px;font-size:11px;" id="btn-sl-add-bullet">+ Bullet</button>
+            </div>
+            ${(sl.bullets || [])
+              .map(
+                (b, bi) => `<div style="display:flex;gap:5px;margin-bottom:5px;">
+                  <input type="text" class="editor-input" data-sl-binput="${bi}" value="${escHtml(b)}" />
+                  <button type="button" class="btn-outline" style="padding:4px 8px;color:#b91c1c;" data-sl-bdel="${bi}">✕</button>
+                </div>`
+              )
+              .join('')}
+          </div>
+
+          <div class="insp-block">
+            <div class="editor-field">
+              <label for="sl-notes">Speaker Notes (Saved in PPTX &amp; Presenter)</label>
+              <textarea id="sl-notes" class="editor-textarea">${escHtml(sl.notes || '')}</textarea>
+            </div>
+          </div>
+        </aside>
+      </div>
+      ${presenterHtml}
+    `;
+
+    // Wire Slide Thumbnails & Top Actions
+    document.querySelectorAll('[data-sl-idx]').forEach((b) =>
+      b.addEventListener('click', () => {
+        state.slideIdx = Number(b.dataset.slIdx);
+        state.slideAnimNonce++;
+        render();
+      })
+    );
+    document.getElementById('btn-sl-add').addEventListener('click', () => {
+      const nextNum = state.slides.length + 1;
+      state.slides.splice(state.slideIdx + 1, 0, {
+        id: 'sl-' + Date.now(),
+        layout: 'visual',
+        theme: 'teal',
+        transition: 'slide',
+        kicker: `SLIDE ${nextNum}`,
+        title: 'New Custom Slide',
+        subtitle: 'Click here to edit subtitle or add a picture / diagram',
+        bullets: ['First key point (click to edit)', 'Second key point'],
+        diagramId: '',
+        imageDataUrl: '',
+        imageCaption: '',
+        notes: '',
+      });
+      state.slideIdx += 1;
+      SLIDES.saveDeck(state.slides);
+      render();
+    });
+    document.getElementById('btn-sl-dup').addEventListener('click', () => {
+      const copy = JSON.parse(JSON.stringify(sl));
+      copy.id = 'sl-' + Date.now();
+      copy.title = copy.title + ' (Copy)';
+      state.slides.splice(state.slideIdx + 1, 0, copy);
+      state.slideIdx += 1;
+      SLIDES.saveDeck(state.slides);
+      render();
+    });
+    document.getElementById('btn-sl-up').addEventListener('click', () => {
+      if (state.slideIdx <= 0) return;
+      const tmp = state.slides[state.slideIdx - 1];
+      state.slides[state.slideIdx - 1] = state.slides[state.slideIdx];
+      state.slides[state.slideIdx] = tmp;
+      state.slideIdx -= 1;
+      SLIDES.saveDeck(state.slides);
+      render();
+    });
+    document.getElementById('btn-sl-dn').addEventListener('click', () => {
+      if (state.slideIdx >= state.slides.length - 1) return;
+      const tmp = state.slides[state.slideIdx + 1];
+      state.slides[state.slideIdx + 1] = state.slides[state.slideIdx];
+      state.slides[state.slideIdx] = tmp;
+      state.slideIdx += 1;
+      SLIDES.saveDeck(state.slides);
+      render();
+    });
+    document.getElementById('btn-sl-del').addEventListener('click', () => {
+      if (state.slides.length <= 1) {
+        showToast('At least 1 slide is required');
+        return;
+      }
+      state.slides.splice(state.slideIdx, 1);
+      state.slideIdx = Math.max(0, state.slideIdx - 1);
+      SLIDES.saveDeck(state.slides);
+      render();
+    });
+    document.getElementById('btn-sl-reset').addEventListener('click', () => {
+      state.slides = SLIDES.createDefaultDeck();
+      state.slideIdx = 0;
+      SLIDES.saveDeck(state.slides);
+      showToast('Slides reset to default MediSync deck');
+      render();
+    });
+
+    // Inspector Listeners
+    document.getElementById('sl-layout').addEventListener('change', (e) => {
+      sl.layout = e.target.value;
+      SLIDES.saveDeck(state.slides);
+      render();
+    });
+    document.getElementById('sl-theme').addEventListener('change', (e) => {
+      sl.theme = e.target.value;
+      SLIDES.saveDeck(state.slides);
+      render();
+    });
+    document.getElementById('sl-anim').addEventListener('change', (e) => {
+      sl.transition = e.target.value;
+      state.slideAnimNonce++;
+      SLIDES.saveDeck(state.slides);
+      render();
+    });
+    document.getElementById('btn-sl-replay').addEventListener('click', () => {
+      state.slideAnimNonce++;
+      render();
+    });
+    document.getElementById('sl-diagram-sel').addEventListener('change', (e) => {
+      sl.diagramId = e.target.value;
+      if (sl.diagramId) {
+        sl.imageDataUrl = '';
+        if (sl.layout === 'hero' || sl.layout === 'bullets') sl.layout = 'visual';
+      }
+      SLIDES.saveDeck(state.slides);
+      render();
+    });
+    document.getElementById('sl-img-upload').addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        sl.imageDataUrl = String(reader.result || '');
+        sl.diagramId = '';
+        if (sl.layout === 'hero' || sl.layout === 'bullets') sl.layout = 'visual';
+        if (!sl.imageCaption) sl.imageCaption = file.name;
+        SLIDES.saveDeck(state.slides);
+        showToast('Picture added to slide');
+        render();
+      };
+      reader.readAsDataURL(file);
+    });
+    const clrMedia = document.getElementById('btn-sl-clear-media');
+    if (clrMedia) {
+      clrMedia.addEventListener('click', () => {
+        sl.imageDataUrl = '';
+        sl.diagramId = '';
+        sl.imageCaption = '';
+        SLIDES.saveDeck(state.slides);
+        render();
+      });
+    }
+    document.getElementById('btn-sl-add-bullet').addEventListener('click', () => {
+      sl.bullets = sl.bullets || [];
+      sl.bullets.push('New bullet point');
+      SLIDES.saveDeck(state.slides);
+      render();
+    });
+    document.querySelectorAll('[data-sl-binput]').forEach((inp) =>
+      inp.addEventListener('input', () => {
+        sl.bullets[Number(inp.dataset.slBinput)] = inp.value;
+        SLIDES.saveDeck(state.slides);
+        const li = document.querySelector(`[data-sl-bullet="${inp.dataset.slBinput}"]`);
+        if (li) li.textContent = inp.value;
+      })
+    );
+    document.querySelectorAll('[data-sl-bdel]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        sl.bullets.splice(Number(btn.dataset.slBdel), 1);
+        SLIDES.saveDeck(state.slides);
+        render();
+      })
+    );
+    document.getElementById('sl-notes').addEventListener('input', (e) => {
+      sl.notes = e.target.value;
+      SLIDES.saveDeck(state.slides);
+    });
+
+    // Inline WYSIWYG Slide ContentEditable Binding
+    document.querySelectorAll('.slide-stage-wrap [contenteditable="true"]').forEach((el) => {
+      el.addEventListener('input', () => {
+        const val = el.innerText.trim();
+        if (el.dataset.slField) {
+          sl[el.dataset.slField] = val;
+        } else if (el.dataset.slBullet !== undefined) {
+          const bi = Number(el.dataset.slBullet);
+          sl.bullets[bi] = val;
+          const inp = document.querySelector(`[data-sl-binput="${bi}"]`);
+          if (inp) inp.value = val;
+        }
+        SLIDES.saveDeck(state.slides);
+      });
+    });
+
+    // Present & PPTX Download
+    document.getElementById('btn-sl-present').addEventListener('click', () => {
+      state.slidePresenting = true;
+      state.slideAnimNonce++;
+      render();
+      const ov = document.getElementById('presenter-overlay');
+      if (ov && ov.requestFullscreen) {
+        ov.requestFullscreen().catch(() => {});
+      }
+    });
+    document.getElementById('btn-sl-pptx').addEventListener('click', async () => {
+      try {
+        showToast('Building PowerPoint (.pptx) with embedded diagrams & pictures...');
+        await SLIDES.exportPptx(state.slides, 'MediSync-Presentation.pptx');
+        showToast('Downloaded MediSync-Presentation.pptx');
+      } catch (err) {
+        showToast('PPTX Export Error: ' + err.message);
+      }
+    });
+
+    // Presenter HUD Controls
+    if (state.slidePresenting) {
+      document.getElementById('pres-prev').addEventListener('click', () => {
+        state.slideIdx = (state.slideIdx - 1 + total) % total;
+        state.slideAnimNonce++;
+        render();
+      });
+      document.getElementById('pres-next').addEventListener('click', () => {
+        state.slideIdx = (state.slideIdx + 1) % total;
+        state.slideAnimNonce++;
+        render();
+      });
+      document.getElementById('pres-auto').addEventListener('click', () => {
+        state.slideAutoPlay = !state.slideAutoPlay;
+        clearInterval(state.slideAutoTimer);
+        if (state.slideAutoPlay) {
+          state.slideAutoTimer = setInterval(() => {
+            if (!state.slidePresenting) {
+              clearInterval(state.slideAutoTimer);
+              return;
+            }
+            state.slideIdx = (state.slideIdx + 1) % state.slides.length;
+            state.slideAnimNonce++;
+            render();
+          }, 5000);
+        }
+        render();
+      });
+      document.getElementById('pres-notes').addEventListener('click', () => {
+        state.slideShowNotes = !state.slideShowNotes;
+        render();
+      });
+      document.getElementById('pres-fs').addEventListener('click', () => {
+        const ov = document.getElementById('presenter-overlay');
+        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+        else if (ov && ov.requestFullscreen) ov.requestFullscreen().catch(() => {});
+      });
+      document.getElementById('pres-exit').addEventListener('click', () => {
+        state.slidePresenting = false;
+        state.slideAutoPlay = false;
+        clearInterval(state.slideAutoTimer);
+        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+        render();
+      });
+    }
+  }
+
   // ---- SECTION 4: CRC CARDS STUDIO ----
   function renderCrc() {
     const layers = ['all', ...new Set(DATA.CRC_CARDS.map((c) => c.layer))];
@@ -1785,6 +2238,7 @@
         <div class="toolbar-group">
           <span class="chip chip-teal">Theme: ${escHtml(SVG.getTheme(state.theme).name)}</span>
           <span class="chip chip-amber">PNG Scale: ${state.scale}×</span>
+          <button type="button" class="btn-primary" id="btn-exp-pptx">Download Presentation .pptx</button>
         </div>
       </div>
 
@@ -1835,6 +2289,15 @@
         exportPng(`${it.file}-${state.scale}x.png`, svg, d.width, d.height);
       })
     );
+    document.getElementById('btn-exp-pptx').addEventListener('click', async () => {
+      try {
+        showToast('Generating MediSync-Presentation.pptx...');
+        await SLIDES.exportPptx(state.slides, 'MediSync-Presentation.pptx');
+        showToast('Downloaded MediSync-Presentation.pptx');
+      } catch (err) {
+        showToast('PPTX Export Error: ' + err.message);
+      }
+    });
   }
 
   function render() {
@@ -1845,6 +2308,9 @@
     switch (state.section) {
       case 'poster':
         renderPoster();
+        break;
+      case 'slides':
+        renderSlides();
         break;
       case 'dfd':
         renderDfd();
@@ -1909,6 +2375,27 @@
   document.getElementById('modal-download-btn').addEventListener('click', () => {
     SVG.downloadSvgFile(modalSvgCache.filename, modalSvgCache.svg);
     showToast(`Downloaded ${modalSvgCache.filename}`);
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (!state.slidePresenting) return;
+    if (e.key === 'ArrowRight' || e.key === ' ') {
+      e.preventDefault();
+      state.slideIdx = (state.slideIdx + 1) % state.slides.length;
+      state.slideAnimNonce++;
+      render();
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      state.slideIdx = (state.slideIdx - 1 + state.slides.length) % state.slides.length;
+      state.slideAnimNonce++;
+      render();
+    } else if (e.key === 'Escape') {
+      state.slidePresenting = false;
+      state.slideAutoPlay = false;
+      clearInterval(state.slideAutoTimer);
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      render();
+    }
   });
 
   render();
